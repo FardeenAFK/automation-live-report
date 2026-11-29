@@ -7,24 +7,35 @@ Set these, then run  python3 send.py :
 
 Run  python3 send.py --dry-run  to list what would be sent.
 """
-import os, smtplib, sys
+import hashlib, json, os, smtplib, sys
 from email import message_from_bytes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get("AFK_OUT") or os.path.join(HERE, "out")
 
 
+LEDGER = os.path.join(OUT, "sent.json")           # what has already gone out, so nothing is ever sent twice
+
+
+def mark(path):
+    return hashlib.sha1(open(path, "rb").read()).hexdigest()
+
+
 def drafts():
     found = []
     for d, _, names in os.walk(OUT):
         found += [os.path.join(d, n) for n in sorted(names) if n.endswith(".eml")]
-    return sorted(found)
+    try:
+        sent = set(json.load(open(LEDGER)))
+    except (OSError, ValueError):
+        sent = set()
+    return [p for p in sorted(found) if mark(p) not in sent], sent
 
 
 def main():
-    items = drafts()
+    items, sent = drafts()
     if not items:
-        print("No email drafts found. Run  python3 run.py  first.")
+        print("Nothing to send: there are no new email drafts. Run  python3 run.py  first.")
         return 0
     host = os.environ.get("SMTP_HOST")
     if "--dry-run" in sys.argv or not host:
@@ -44,6 +55,8 @@ def main():
                 del m["From"]
                 m["From"] = os.environ["SMTP_FROM"]
             s.send_message(m)
+            sent.add(mark(p))
+            json.dump(sorted(sent), open(LEDGER, "w"))       # saved after each one: a failure half-way never causes a resend
             print(f"sent: {m['Subject']}  ->  {m['To']}")
     print(f"{len(items)} emails sent.")
     return 0

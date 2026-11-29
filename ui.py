@@ -52,12 +52,15 @@ def make_handler(meta):
         def log_message(self, *a):
             pass
 
-        def send(self, body, kind="application/json", code=200):
+        def send(self, body, kind="application/json", code=200, sandbox=False):
             data = body if isinstance(body, bytes) else body.encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", kind + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if sandbox:
+                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
             self.end_headers()
             self.wfile.write(data)
 
@@ -70,11 +73,19 @@ def make_handler(meta):
                 return self.send(json.dumps(dict(meta, inputs=ins, mail=bool(os.environ.get("SMTP_HOST")))))
             if path.startswith("/out/"):
                 p = safe(W_OUT, path[5:])
-                if p and os.path.isfile(p):
-                    return self.send(open(p, "rb").read(), "text/html" if p.endswith(".html") else "text/plain")
+                if p and os.path.isfile(p):                              # results are shown sandboxed: a result page can never run scripts
+                    return self.send(open(p, "rb").read(), "text/html" if p.endswith(".html") else "text/plain", sandbox=True)
             self.send("Not found", "text/plain", 404)
 
+        def local(self):
+            """Only this page, on this computer, may press the buttons (another website open in the browser may not)."""
+            host = self.headers.get("Host", "")
+            origin = self.headers.get("Origin")
+            return host.split(":")[0] in ("127.0.0.1", "localhost") and (origin is None or origin in ("http://" + host,))
+
         def do_POST(self):
+            if not self.local():
+                return self.send("Not allowed", "text/plain", 403)
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             if self.path == "/api/run":
                 try:
@@ -91,12 +102,16 @@ def make_handler(meta):
 def serve(title, tagline, steps, port=8800):
     reset()
     meta = {"title": title, "tagline": tagline, "steps": steps}
+    port = int(os.environ.get("AFK_PORT") or port)
+    srv = None
     for p in range(port, port + 40):
         try:
             srv = ThreadingHTTPServer(("127.0.0.1", p), make_handler(meta))
             break
         except OSError:
             continue
+    if srv is None:
+        sys.exit(f"Ports {port} to {port + 39} are all in use. Close another copy of this app and try again.")
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
     print(f"{title} is running at {url}  (press Ctrl+C to stop)", flush=True)
     if "--no-open" not in sys.argv:
@@ -113,6 +128,8 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name
   --w1:#c9dcff;--w2:#ffd9ec;--w3:#d6f5e6}
 @media (prefers-color-scheme:dark){:root{--bg:#0e0f13;--ink:#f5f5f7;--dim:#a3a3ad;--glass:rgba(38,38,44,.55);--edge:rgba(255,255,255,.14);--line:rgba(255,255,255,.22);--field:rgba(0,0,0,.28);--ok:#5fd17d;--bad:#ff7a6e;
   --w1:#1c2f5c;--w2:#4a1f3d;--w3:#123a35}}
+:root.dark{--bg:#0e0f13;--ink:#f5f5f7;--dim:#a3a3ad;--glass:rgba(38,38,44,.55);--edge:rgba(255,255,255,.14);--line:rgba(255,255,255,.22);--field:rgba(0,0,0,.28);--ok:#5fd17d;--bad:#ff7a6e;
+  --w1:#1c2f5c;--w2:#4a1f3d;--w3:#123a35}
 *{box-sizing:border-box;margin:0}
 body{font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;color:var(--ink);background:var(--bg);min-height:100vh;
   background-image:radial-gradient(60vw 50vh at 12% 8%,var(--w1),transparent 70%),radial-gradient(50vw 50vh at 92% 18%,var(--w2),transparent 70%),radial-gradient(60vw 60vh at 55% 105%,var(--w3),transparent 70%);background-attachment:fixed}
@@ -158,15 +175,16 @@ var S={inputs:[],cur:0,files:[],sel:0}, $=function(i){return document.getElement
 function tabs(){ $('tabs').innerHTML=''; S.inputs.forEach(function(f,i){ var b=document.createElement('button'); b.textContent=f.name; b.setAttribute('aria-pressed',i===S.cur); b.onclick=function(){ keep(); S.cur=i; tabs(); }; $('tabs').appendChild(b); }); $('ed').value=S.inputs[S.cur]?S.inputs[S.cur].text:''; }
 function keep(){ if(S.inputs[S.cur]) S.inputs[S.cur].text=$('ed').value; }
 function load(){ return fetch('/api/state').then(function(r){return r.json()}).then(function(d){ document.title=d.title; $('t').textContent=d.title; $('g').textContent=d.tagline; $('s').innerHTML=''; d.steps.forEach(function(x){ var li=document.createElement('li'); li.textContent=x; $('s').appendChild(li); });
-  S.inputs=d.inputs; S.cur=0; tabs(); $('mail').textContent=d.mail?'A mail account is set up: python3 send.py will send the email drafts.':'Nothing is sent anywhere. Emails are saved as drafts you can open.'; }); }
-function show(){ var r=$('res'); if(!S.files.length){ return; } r.innerHTML='<div class="list" id="fl" role="group" aria-label="Result files"></div><div id="pv"></div>';
+  S.inputs=d.inputs; S.cur=0; tabs(); $('mail').textContent='Nothing is sent from this page. Emails are saved as drafts you can read on the right.'; }); }
+function show(){ var r=$('res'); if(!S.files.length){ r.innerHTML='<div class="empty"><strong>It ran, but made no files</strong><span class="dim">Check the message under the button, fix the data and run it again.</span></div>'; return; } r.innerHTML='<div class="list" id="fl" role="group" aria-label="Result files"></div><div id="pv"></div>';
   S.files.forEach(function(f,i){ var b=document.createElement('button'); b.textContent=f.path; b.setAttribute('aria-pressed',i===S.sel); b.onclick=function(){ S.sel=i; show(); }; $('fl').appendChild(b); });
-  var f=S.files[S.sel], pv=$('pv'); if(f.html){ var fr=document.createElement('iframe'); fr.setAttribute('sandbox',''); fr.title=f.path; fr.src='/out/'+encodeURI(f.path); pv.appendChild(fr); } else { var p=document.createElement('pre'); p.textContent=f.text||'(this file is not text)'; p.tabIndex=0; pv.appendChild(p); } }
+  var f=S.files[S.sel], pv=$('pv'); if(f.html){ var fr=document.createElement('iframe'); fr.setAttribute('sandbox',''); fr.title=f.path; fr.src='/out/'+f.path.split('/').map(encodeURIComponent).join('/'); pv.appendChild(fr); } else { var p=document.createElement('pre'); p.textContent=f.text||'(this file is not text)'; p.tabIndex=0; pv.appendChild(p); } }
 $('run').onclick=function(){ keep(); var b=this, ins={}; S.inputs.forEach(function(f){ ins[f.name]=f.text; }); b.disabled=true; $('st').className='status'; $('st').textContent='Running…';
-  fetch('/api/run',{method:'POST',body:JSON.stringify({inputs:ins})}).then(function(r){return r.json()}).then(function(d){ b.disabled=false; S.files=d.files; S.sel=Math.max(0,d.files.findIndex(function(f){return f.html}));   /* show the most visual result first */
-    if(d.ok){ $('st').className='status ok'; $('st').textContent='Done. '+d.log.split('\n')[0]; $('count').textContent=d.files.length+' files made'; show(); }
+  fetch('/api/run',{method:'POST',body:JSON.stringify({inputs:ins})}).then(function(r){return r.json()}).then(function(d){ b.disabled=false; S.files=d.files; var pi=d.files.findIndex(function(f){return f.path==='problems.txt'}); S.sel=pi>=0?pi:Math.max(0,d.files.findIndex(function(f){return f.html}));   /* show the most visual result first */
+    if(d.ok){ var ln=d.log.split('\n'); $('st').className='status ok'; $('st').textContent='Done. '+ln[ln.length-1]; $('count').textContent=d.files.length+' files made'; show(); }
     else { $('st').className='status bad'; $('st').textContent='That did not run. Check the sample data for a typo.'; $('count').textContent=''; $('res').innerHTML=''; var p=document.createElement('pre'); p.textContent=d.log; $('res').appendChild(p); } })
   .catch(function(){ b.disabled=false; $('st').className='status bad'; $('st').textContent='The app is not responding. Start it again with python3 app.py.'; }); };
 $('reset').onclick=function(){ fetch('/api/reset',{method:'POST',body:'{}'}).then(load).then(function(){ $('st').className='status'; $('st').textContent='Sample data restored.'; }); };
-load();
+var Q=new URLSearchParams(location.search); if(Q.get('theme')==='dark') document.documentElement.classList.add('dark');   /* ?theme=dark and ?autorun=1 are for taking screenshots */
+load().then(function(){ if(Q.get('autorun')) $('run').click(); }).catch(function(){ $('t').textContent='The app is not running'; $('g').textContent='Start it again with: python3 app.py'; });
 </script></body></html>"""
