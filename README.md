@@ -12,7 +12,7 @@ Pulls projects, timesheets and invoices into one page, so nobody builds the week
 
 **What changes.** One page is always current. Problems are listed at the top: projects over budget, unpaid invoices, hours booked to a project that does not exist, and duplicate entries it merged.
 
-The agency in the original story cut admin from three full-time roles to half of one. That figure is theirs, from their published case study, not a promise about your business.
+The agency in the original story cut admin from three full-time roles to half of one. That figure is theirs, from what they have published, not a promise about your business.
 
 ![Three jobs done by hand become outputs made automatically](docs/how-it-works.svg)
 
@@ -59,6 +59,8 @@ Replace the three sample files with exports from the real project, time and fina
 This is my own demo build of the kind of automation described in a published case study: Greyt (built with Make and Airtable). [Read their story](https://www.make.com/success-stories/how-make-helped-greyt-save-back-office-costs).
 
 I did not build their system and have not worked with them. The sample data here is made up.
+
+More automations: [afk-automations](https://github.com/FardeenAFK/afk-automations)
 
 More automations: [afk-automations](https://github.com/FardeenAFK/afk-automations)
 
